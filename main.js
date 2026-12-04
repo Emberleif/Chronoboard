@@ -593,6 +593,54 @@ class PreciseTimeEditModal extends Modal {
   }
 }
 
+class TaskNoteChoiceModal extends Modal {
+  constructor(app, options) {
+    super(app);
+    this.title = options.title;
+    this.files = options.files;
+    this.isTaskFile = options.isTaskFile;
+    this.onChoose = options.onChoose;
+    this.chosen = false;
+  }
+
+  choose(choice) {
+    this.chosen = true;
+    this.close();
+    this.onChoose(choice);
+  }
+
+  onOpen() {
+    const { contentEl, titleEl } = this;
+    titleEl.setText(`Notes named "${this.title}"`);
+    contentEl.empty();
+
+    contentEl.createDiv({
+      cls: "chronoboard-modal-empty",
+      text: "Use one of these notes for the task, or create a new task note."
+    });
+
+    this.files.forEach((file) => {
+      new Setting(contentEl)
+        .setName(file.basename)
+        .setDesc(this.isTaskFile(file) ? `${file.path} · Chronoboard task` : file.path)
+        .addButton((button) => button.setButtonText("Use").onClick(() => this.choose(file)));
+    });
+
+    const actions = contentEl.createDiv({ cls: "chronoboard-modal-actions" });
+    const createButton = actions.createEl("button", { cls: "mod-cta", text: "Create new task note" });
+    const cancelButton = actions.createEl("button", { text: "Cancel" });
+    createButton.addEventListener("click", () => this.choose("new"));
+    cancelButton.addEventListener("click", () => this.close());
+  }
+
+  onClose() {
+    this.contentEl.empty();
+    if (!this.chosen) {
+      this.onChoose(null);
+    }
+  }
+}
+
 class TicketColorModal extends Modal {
   constructor(app, options) {
     super(app);
@@ -5983,14 +6031,37 @@ module.exports = class ChronoboardPlugin extends Plugin {
       new Notice("Cannot create a task note from this line");
       return null;
     }
-    const filePath = folder ? `${folder}/${title}.md` : `${title}.md`;
-    if (this.app.vault.getAbstractFileByPath(filePath)) {
-      new Notice(`Task note already exists: ${filePath}`);
+    const lowerTitle = title.toLowerCase();
+    const sameNameFiles = this.app.vault.getMarkdownFiles().filter((file) => file.basename.toLowerCase() === lowerTitle);
+    let choice = "new";
+    if (sameNameFiles.length) {
+      choice = await new Promise((resolve) => {
+        new TaskNoteChoiceModal(this.app, {
+          title,
+          files: sameNameFiles,
+          isTaskFile: (file) => this.isChronoboardTaskFile(file),
+          onChoose: resolve
+        }).open();
+      });
+    }
+    if (!choice) {
       return null;
     }
     try {
+      if (choice instanceof TFile) {
+        await this.ensureTaskNoteShape(choice);
+        return choice;
+      }
       if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
         await this.app.vault.createFolder(folder);
+      }
+      const basePath = folder ? `${folder}/${title}` : title;
+      let filePath = `${basePath}.md`;
+      // Same numbering as Obsidian's own duplicate names: "Note", "Note 1", "Note 2".
+      let counter = 1;
+      while (this.app.vault.getAbstractFileByPath(filePath)) {
+        filePath = `${basePath} ${counter}.md`;
+        counter += 1;
       }
       const file = await this.app.vault.create(filePath, "");
       await this.ensureTaskNoteShape(file);
@@ -6000,6 +6071,11 @@ module.exports = class ChronoboardPlugin extends Plugin {
       new Notice("Failed to create task note");
       return null;
     }
+  }
+
+  isChronoboardTaskFile(file) {
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
+    return frontmatter[this.settings.filterProperty] !== undefined || Array.isArray(frontmatter.timeEntries);
   }
 
   async ensureTaskNoteShape(file) {
