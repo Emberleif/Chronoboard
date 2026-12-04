@@ -368,6 +368,24 @@ function createEntryId() {
   return `chrono-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Tasks plugin fields (priority, dates, recurrence, ids) always follow the description.
+const TASKS_FIELD_PATTERN = /🔺|⏫|🔼|🔽|⏬|📅|🗓|⏳|⌛|🛫|➕|✅|❌|🔁|🆔|⛔|🏁/u;
+
+function parseTaskLine(line) {
+  const match = /^(\s*(?:[-*+]|\d+[.)])\s+\[.\]\s+)(.*)$/.exec(String(line || ""));
+  if (!match) {
+    return null;
+  }
+  const [, prefix, rest] = match;
+  const fieldIndex = rest.search(TASKS_FIELD_PATTERN);
+  const splitIndex = fieldIndex === -1 ? rest.length : fieldIndex;
+  const description = rest.slice(0, splitIndex).trim();
+  if (!description) {
+    return null;
+  }
+  return { prefix, description, fields: rest.slice(splitIndex).trim() };
+}
+
 class ChronoboardGuideModal extends Modal {
   constructor(app, plugin) {
     super(app);
@@ -4859,6 +4877,21 @@ module.exports = class ChronoboardPlugin extends Plugin {
         }
         if (!checking) {
           this.ensureTaskNoteShape(file);
+        }
+        return true;
+      }
+    });
+
+    this.addCommand({
+      id: "convert-task-line-to-task-note",
+      name: "Convert task line to Chronoboard task note",
+      editorCheckCallback: (checking, editor) => {
+        const task = parseTaskLine(editor.getLine(editor.getCursor().line));
+        if (!task) {
+          return false;
+        }
+        if (!checking) {
+          new Notice(`Task: ${task.description}${task.fields ? `\nFields: ${task.fields}` : ""}`);
         }
         return true;
       }
