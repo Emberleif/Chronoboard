@@ -4891,7 +4891,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
           return false;
         }
         if (!checking) {
-          new Notice(`Task: ${task.description}${task.fields ? `\nFields: ${task.fields}` : ""}`);
+          this.createTaskNoteFromLine(task);
         }
         return true;
       }
@@ -5960,6 +5960,33 @@ module.exports = class ChronoboardPlugin extends Plugin {
     }
     const match = file.basename.match(/[A-Z][A-Z0-9]+-\d+/);
     return match ? match[0] : file.basename;
+  }
+
+  async createTaskNoteFromLine(task) {
+    const folder = normalizeVaultFolder(this.settings.folder);
+    // Tags and link-breaking characters (# ^ [ ]) cannot appear in note names used as links.
+    const title = sanitizeFileSegment(task.description.replace(/(^|\s)#\S+/g, " ").replace(/[#^[\]]/g, " "));
+    if (folder === null || !title) {
+      new Notice("Cannot create a task note from this line");
+      return null;
+    }
+    const filePath = folder ? `${folder}/${title}.md` : `${title}.md`;
+    if (this.app.vault.getAbstractFileByPath(filePath)) {
+      new Notice(`Task note already exists: ${filePath}`);
+      return null;
+    }
+    try {
+      if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+        await this.app.vault.createFolder(folder);
+      }
+      const file = await this.app.vault.create(filePath, "");
+      await this.ensureTaskNoteShape(file);
+      return file;
+    } catch (error) {
+      console.error(error);
+      new Notice("Failed to create task note");
+      return null;
+    }
   }
 
   async ensureTaskNoteShape(file) {
