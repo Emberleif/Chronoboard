@@ -4937,8 +4937,8 @@ module.exports = class ChronoboardPlugin extends Plugin {
     });
 
     this.addCommand({
-      id: "convert-task-line-to-task-note",
-      name: "Convert task line to Chronoboard task note",
+      id: "convert-one-line-task-to-task-note",
+      name: "Convert one-line task to a Chronoboard task note",
       editorCheckCallback: (checking, editor, ctx) => {
         const lineNumber = editor.getCursor().line;
         const line = editor.getLine(lineNumber);
@@ -5453,7 +5453,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
       "- `Open selected Chronoboard task`",
       "- `Open Chronoboard guide`",
       "- `Add TaskNotes fields to current task`",
-      "- `Convert task line to Chronoboard task note`",
+      "- `Convert one-line task to a Chronoboard task note`",
       "",
       "## Settings overview",
       "",
