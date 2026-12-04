@@ -386,6 +386,12 @@ function parseTaskLine(line) {
   return { prefix, description, fields: rest.slice(splitIndex).trim() };
 }
 
+// Keeps tags in the line so Tasks queries and global filters still match the task.
+function buildLinkedTaskLine(task, noteName) {
+  const tags = task.description.match(/#[^\s#]+/g) || [];
+  return task.prefix + [`[[${noteName}]]`, ...tags, task.fields].filter(Boolean).join(" ");
+}
+
 class ChronoboardGuideModal extends Modal {
   constructor(app, plugin) {
     super(app);
@@ -4886,12 +4892,19 @@ module.exports = class ChronoboardPlugin extends Plugin {
       id: "convert-task-line-to-task-note",
       name: "Convert task line to Chronoboard task note",
       editorCheckCallback: (checking, editor) => {
-        const task = parseTaskLine(editor.getLine(editor.getCursor().line));
+        const lineNumber = editor.getCursor().line;
+        const line = editor.getLine(lineNumber);
+        const task = parseTaskLine(line);
         if (!task) {
           return false;
         }
         if (!checking) {
-          this.createTaskNoteFromLine(task);
+          this.createTaskNoteFromLine(task).then((file) => {
+            // The line may have been edited while the note was being created.
+            if (file && editor.getLine(lineNumber) === line) {
+              editor.setLine(lineNumber, buildLinkedTaskLine(task, file.basename));
+            }
+          });
         }
         return true;
       }
