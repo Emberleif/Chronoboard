@@ -5453,6 +5453,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
       "- `Open selected Chronoboard task`",
       "- `Open Chronoboard guide`",
       "- `Add TaskNotes fields to current task`",
+      "- `Convert task line to Chronoboard task note`",
       "",
       "## Settings overview",
       "",
