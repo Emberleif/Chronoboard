@@ -4939,7 +4939,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
     this.addCommand({
       id: "convert-task-line-to-task-note",
       name: "Convert task line to Chronoboard task note",
-      editorCheckCallback: (checking, editor) => {
+      editorCheckCallback: (checking, editor, ctx) => {
         const lineNumber = editor.getCursor().line;
         const line = editor.getLine(lineNumber);
         const task = parseTaskLine(line);
@@ -4950,7 +4950,9 @@ module.exports = class ChronoboardPlugin extends Plugin {
           this.createTaskNoteFromLine(task).then((file) => {
             // The line may have been edited while the note was being created.
             if (file && editor.getLine(lineNumber) === line) {
-              editor.setLine(lineNumber, buildLinkedTaskLine(task, file.basename));
+              // Shortest link that is still unique, e.g. "Tasks/Meeting" when several notes are named "Meeting".
+              const linkText = this.app.metadataCache.fileToLinktext(file, ctx.file?.path || "");
+              editor.setLine(lineNumber, buildLinkedTaskLine(task, linkText));
             }
           });
         }
