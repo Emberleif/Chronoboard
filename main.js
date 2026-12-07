@@ -368,6 +368,30 @@ function createEntryId() {
   return `chrono-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Tasks plugin fields (priority, dates, recurrence, ids) always follow the description.
+const TASKS_FIELD_PATTERN = /🔺|⏫|🔼|🔽|⏬|📅|🗓|⏳|⌛|🛫|➕|✅|❌|🔁|🆔|⛔|🏁/u;
+
+function parseTaskLine(line) {
+  const match = /^(\s*(?:[-*+]|\d+[.)])\s+\[.\]\s+)(.*)$/.exec(String(line || ""));
+  if (!match) {
+    return null;
+  }
+  const [, prefix, rest] = match;
+  const fieldIndex = rest.search(TASKS_FIELD_PATTERN);
+  const splitIndex = fieldIndex === -1 ? rest.length : fieldIndex;
+  const description = rest.slice(0, splitIndex).trim();
+  if (!description) {
+    return null;
+  }
+  return { prefix, description, fields: rest.slice(splitIndex).trim() };
+}
+
+// Keeps tags in the line so Tasks queries and global filters still match the task.
+function buildLinkedTaskLine(task, noteName) {
+  const tags = task.description.match(/#[^\s#]+/g) || [];
+  return task.prefix + [`[[${noteName}]]`, ...tags, task.fields].filter(Boolean).join(" ");
+}
+
 class ChronoboardGuideModal extends Modal {
   constructor(app, plugin) {
     super(app);
@@ -566,6 +590,54 @@ class PreciseTimeEditModal extends Modal {
 
   onClose() {
     this.contentEl.empty();
+  }
+}
+
+class TaskNoteChoiceModal extends Modal {
+  constructor(app, options) {
+    super(app);
+    this.title = options.title;
+    this.files = options.files;
+    this.isTaskFile = options.isTaskFile;
+    this.onChoose = options.onChoose;
+    this.chosen = false;
+  }
+
+  choose(choice) {
+    this.chosen = true;
+    this.close();
+    this.onChoose(choice);
+  }
+
+  onOpen() {
+    const { contentEl, titleEl } = this;
+    titleEl.setText(`Notes named "${this.title}"`);
+    contentEl.empty();
+
+    contentEl.createDiv({
+      cls: "chronoboard-modal-empty",
+      text: "Use one of these notes for the task, or create a new task note."
+    });
+
+    this.files.forEach((file) => {
+      new Setting(contentEl)
+        .setName(file.basename)
+        .setDesc(this.isTaskFile(file) ? `${file.path} · Chronoboard task` : file.path)
+        .addButton((button) => button.setButtonText("Use").onClick(() => this.choose(file)));
+    });
+
+    const actions = contentEl.createDiv({ cls: "chronoboard-modal-actions" });
+    const createButton = actions.createEl("button", { cls: "mod-cta", text: "Create new task note" });
+    const cancelButton = actions.createEl("button", { text: "Cancel" });
+    createButton.addEventListener("click", () => this.choose("new"));
+    cancelButton.addEventListener("click", () => this.close());
+  }
+
+  onClose() {
+    this.contentEl.empty();
+    if (!this.chosen) {
+      this.onChoose(null);
+    }
   }
 }
 
@@ -4864,6 +4936,30 @@ module.exports = class ChronoboardPlugin extends Plugin {
       }
     });
 
+    this.addCommand({
+      id: "convert-one-line-task-to-task-note",
+      name: "Convert one-line task to a Chronoboard task note",
+      editorCheckCallback: (checking, editor, ctx) => {
+        const lineNumber = editor.getCursor().line;
+        const line = editor.getLine(lineNumber);
+        const task = parseTaskLine(line);
+        if (!task) {
+          return false;
+        }
+        if (!checking) {
+          this.createTaskNoteFromLine(task).then((file) => {
+            // The line may have been edited while the note was being created.
+            if (file && editor.getLine(lineNumber) === line) {
+              // Shortest link that is still unique, e.g. "Tasks/Meeting" when several notes are named "Meeting".
+              const linkText = this.app.metadataCache.fileToLinktext(file, ctx.file?.path || "");
+              editor.setLine(lineNumber, buildLinkedTaskLine(task, linkText));
+            }
+          });
+        }
+        return true;
+      }
+    });
+
     this.addSettingTab(new ChronoboardSettingTab(this.app, this));
 
     this.registerEvent(this.app.metadataCache.on("changed", () => this.refreshAllViews()));
@@ -5357,6 +5453,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
       "- `Open selected Chronoboard task`",
       "- `Open Chronoboard guide`",
       "- `Add TaskNotes fields to current task`",
+      "- `Convert one-line task to a Chronoboard task note`",
       "",
       "## Settings overview",
       "",
@@ -5927,6 +6024,61 @@ module.exports = class ChronoboardPlugin extends Plugin {
     }
     const match = file.basename.match(/[A-Z][A-Z0-9]+-\d+/);
     return match ? match[0] : file.basename;
+  }
+
+  async createTaskNoteFromLine(task) {
+    const folder = normalizeVaultFolder(this.settings.folder);
+    // Tags and link-breaking characters (# ^ [ ]) cannot appear in note names used as links.
+    const title = sanitizeFileSegment(task.description.replace(/(^|\s)#\S+/g, " ").replace(/[#^[\]]/g, " "));
+    if (folder === null || !title) {
+      new Notice("Cannot create a task note from this line");
+      return null;
+    }
+    const lowerTitle = title.toLowerCase();
+    const sameNameFiles = this.app.vault.getMarkdownFiles().filter((file) => file.basename.toLowerCase() === lowerTitle);
+    let choice = "new";
+    if (sameNameFiles.length) {
+      choice = await new Promise((resolve) => {
+        new TaskNoteChoiceModal(this.app, {
+          title,
+          files: sameNameFiles,
+          isTaskFile: (file) => this.isChronoboardTaskFile(file),
+          onChoose: resolve
+        }).open();
+      });
+    }
+    if (!choice) {
+      return null;
+    }
+    try {
+      if (choice instanceof TFile) {
+        await this.ensureTaskNoteShape(choice);
+        return choice;
+      }
+      if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+        await this.app.vault.createFolder(folder);
+      }
+      const basePath = folder ? `${folder}/${title}` : title;
+      let filePath = `${basePath}.md`;
+      // Same numbering as Obsidian's own duplicate names: "Note", "Note 1", "Note 2".
+      let counter = 1;
+      while (this.app.vault.getAbstractFileByPath(filePath)) {
+        filePath = `${basePath} ${counter}.md`;
+        counter += 1;
+      }
+      const file = await this.app.vault.create(filePath, "");
+      await this.ensureTaskNoteShape(file);
+      return file;
+    } catch (error) {
+      console.error(error);
+      new Notice("Failed to create task note");
+      return null;
+    }
+  }
+
+  isChronoboardTaskFile(file) {
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
+    return frontmatter[this.settings.filterProperty] !== undefined || Array.isArray(frontmatter.timeEntries);
   }
 
   async ensureTaskNoteShape(file) {
