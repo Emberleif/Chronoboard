@@ -376,20 +376,23 @@ function parseTaskLine(line) {
   if (!match) {
     return null;
   }
-  const [, prefix, rest] = match;
+  const [, prefix, rawRest] = match;
+  const blockIdMatch = rawRest.match(/\s+(\^[A-Za-z0-9-]+)\s*$/);
+  const blockId = blockIdMatch?.[1] || "";
+  const rest = blockId ? rawRest.slice(0, blockIdMatch.index).trimEnd() : rawRest;
   const fieldIndex = rest.search(TASKS_FIELD_PATTERN);
   const splitIndex = fieldIndex === -1 ? rest.length : fieldIndex;
   const description = rest.slice(0, splitIndex).trim();
   if (!description) {
     return null;
   }
-  return { prefix, description, fields: rest.slice(splitIndex).trim() };
+  return { prefix, description, fields: rest.slice(splitIndex).trim(), blockId };
 }
 
 // Keeps tags in the line so Tasks queries and global filters still match the task.
 function buildLinkedTaskLine(task, noteName) {
   const tags = task.description.match(/#[^\s#]+/g) || [];
-  return task.prefix + [`[[${noteName}]]`, ...tags, task.fields].filter(Boolean).join(" ");
+  return task.prefix + [`[[${noteName}]]`, ...tags, task.fields, task.blockId].filter(Boolean).join(" ");
 }
 
 class ChronoboardGuideModal extends Modal {
@@ -4863,7 +4866,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
 
     this.registerView(VIEW_TYPE, (leaf) => new ChronoboardView(leaf, this));
 
-    this.addRibbonIcon("blocks", "Open Chronoboard", async () => {
+    this.addRibbonIcon("timer", "Open Chronoboard", async () => {
       await this.activateView();
     });
 
@@ -6052,23 +6055,22 @@ module.exports = class ChronoboardPlugin extends Plugin {
     }
     try {
       if (choice instanceof TFile) {
-        await this.ensureTaskNoteShape(choice);
-        return choice;
+        return await this.ensureTaskNoteShape(choice) ? choice : null;
       }
       if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
         await this.app.vault.createFolder(folder);
       }
-      const basePath = folder ? `${folder}/${title}` : title;
-      let filePath = `${basePath}.md`;
+      const existingNames = new Set(this.app.vault.getMarkdownFiles().map((file) => file.basename.toLowerCase()));
+      let numberedTitle = title;
       // Same numbering as Obsidian's own duplicate names: "Note", "Note 1", "Note 2".
       let counter = 1;
-      while (this.app.vault.getAbstractFileByPath(filePath)) {
-        filePath = `${basePath} ${counter}.md`;
+      while (existingNames.has(numberedTitle.toLowerCase())) {
+        numberedTitle = `${title} ${counter}`;
         counter += 1;
       }
+      const filePath = folder ? `${folder}/${numberedTitle}.md` : `${numberedTitle}.md`;
       const file = await this.app.vault.create(filePath, "");
-      await this.ensureTaskNoteShape(file);
-      return file;
+      return await this.ensureTaskNoteShape(file) ? file : null;
     } catch (error) {
       console.error(error);
       new Notice("Failed to create task note");
@@ -6106,9 +6108,11 @@ module.exports = class ChronoboardPlugin extends Plugin {
       });
       new Notice(`TaskNotes fields added to ${file.basename}`);
       await this.refreshAllViews();
+      return true;
     } catch (error) {
       console.error(error);
       new Notice("Failed to update task frontmatter");
+      return false;
     }
   }
 

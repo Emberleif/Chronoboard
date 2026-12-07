@@ -1,5 +1,22 @@
 # Chronoboard Changelog
 
+## 0.8.7
+
+### Added
+
+- Added a command that converts a Markdown task into a linked Chronoboard task note.
+- Added a note choice when another note has the same name.
+
+### Changed
+
+- Changed the Chronoboard ribbon icon to a timer.
+
+### Fixed
+
+- Task conversion now keeps Tasks fields, tags, and block IDs.
+- Task conversion now stops if Chronoboard cannot update the note frontmatter.
+- New task notes now use vault-wide duplicate numbering.
+
 ## 0.8.6
 
 ### Added
