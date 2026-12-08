@@ -1343,6 +1343,16 @@
   background: white;
 }
 
+.chronoboard-block.is-being-dragged {
+  opacity: 0.6;
+}
+
+/* Also over the handles, which otherwise keep their resize cursor while the block moves. */
+.chronoboard-block.is-being-moved,
+.chronoboard-block.is-being-moved .chronoboard-resize-handle {
+  cursor: grabbing;
+}
+
 .chronoboard-resize-handle.is-vertical-start,
 .chronoboard-resize-handle.is-vertical-end {
   left: 50%;

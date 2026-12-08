@@ -3437,7 +3437,7 @@ class ChronoboardView extends ItemView {
       column.style.height = `${this.getTimelineHeight()}px`;
       column.addEventListener("mousedown", (event) => this.handleWeekMouseDown(event, selectedTask, dayMoment, column));
       column.addEventListener("contextmenu", (event) => this.handleWeekContextMenu(event, dayMoment, column));
-      if (this.dragState && this.dragState.action !== "resize" && this.dragState.mode === "week" && this.dragState.dayKey === dayKey) {
+      if (this.dragState && this.dragState.action === "create" && this.dragState.mode === "week" && this.dragState.dayKey === dayKey) {
         column.addClass("is-dragging");
         this.renderDraftBlock(column, this.dragState, false);
       }
@@ -3513,7 +3513,7 @@ class ChronoboardView extends ItemView {
       row.style.setProperty("--chronoboard-day-hour-width", `${dayHourWidth}px`);
       row.addEventListener("mousedown", (event) => this.handleDayMouseDown(event, task, selectedDay, row));
 
-      if (this.dragState && this.dragState.action !== "resize" && this.dragState.mode === "day" && this.dragState.taskPath === task.path) {
+      if (this.dragState && this.dragState.action === "create" && this.dragState.mode === "day" && this.dragState.taskPath === task.path) {
         row.addClass("is-dragging");
         this.renderDraftBlock(row, this.dragState, true);
       }
@@ -3989,6 +3989,8 @@ class ChronoboardView extends ItemView {
       cls: `chronoboard-block${task.path === this.selectedTaskPath ? " is-selected-task" : ""}`
     });
     const renderedEntry = this.getRenderedEntryForBlock(task, index, entry);
+    block.toggleClass("is-being-dragged", renderedEntry !== entry);
+    block.toggleClass("is-being-moved", renderedEntry !== entry && this.dragState?.action === "move");
     const position = horizontal
       ? this.calculateHorizontalBlock(renderedEntry, container.clientWidth || container.getBoundingClientRect().width || this.getVisibleHourCount() * 84)
       : this.calculateVerticalBlock(renderedEntry);
@@ -4058,18 +4060,20 @@ class ChronoboardView extends ItemView {
     });
     block.addEventListener("mouseup", () => this.cancelPendingMoveHold());
     block.addEventListener("mouseleave", () => this.cancelPendingMoveHold());
-    startHandle.addEventListener("mousedown", (event) => {
-      this.cancelPendingMoveHold();
+    // Dragging a handle resizes; holding it still moves the block, so short blocks stay movable.
+    const handleMouseDown = (edge) => (event) => {
       event.preventDefault();
       event.stopPropagation();
-      this.startResizeDrag(event, task, entry, index, horizontal, "start", container);
-    });
-    endHandle.addEventListener("mousedown", (event) => {
-      this.cancelPendingMoveHold();
-      event.preventDefault();
-      event.stopPropagation();
-      this.startResizeDrag(event, task, entry, index, horizontal, "end", container);
-    });
+      if (event.button !== 0) {
+        return;
+      }
+      this.startPendingMoveHold(event, task, entry, index, horizontal, container, {
+        delay: 800,
+        onMoveBeforeHold: () => this.startResizeDrag(event, task, entry, index, horizontal, edge, container)
+      });
+    };
+    startHandle.addEventListener("mousedown", handleMouseDown("start"));
+    endHandle.addEventListener("mousedown", handleMouseDown("end"));
     block.addEventListener("click", async (event) => {
       if (event.button !== 0 || event.detail !== 2) {
         return;
@@ -4224,9 +4228,22 @@ class ChronoboardView extends ItemView {
     this.render();
   }
 
-  startPendingMoveHold(event, task, entry, entryIndex, horizontal, container) {
+  // onMoveBeforeHold runs instead of the move when the mouse moves before the hold delay ends.
+  startPendingMoveHold(event, task, entry, entryIndex, horizontal, container, options = {}) {
+    const { delay = 500, onMoveBeforeHold = null } = options;
     this.cancelPendingMoveHold();
+    if (onMoveBeforeHold) {
+      this.pendingHoldMouseMove = (moveEvent) => {
+        if (Math.abs(moveEvent.clientX - event.clientX) + Math.abs(moveEvent.clientY - event.clientY) < 4) {
+          return;
+        }
+        this.cancelPendingMoveHold();
+        onMoveBeforeHold();
+      };
+      document.addEventListener("mousemove", this.pendingHoldMouseMove);
+    }
     this.pendingMoveHold = window.setTimeout(() => {
+      this.cancelPendingMoveHold();
       const rect = container.getBoundingClientRect();
       this.dragState = {
         action: "move",
@@ -4243,14 +4260,17 @@ class ChronoboardView extends ItemView {
       this.selectedTaskPath = task.path;
       this.addDragListeners();
       this.render();
-      this.pendingMoveHold = null;
-    }, 500);
+    }, delay);
   }
 
   cancelPendingMoveHold() {
     if (this.pendingMoveHold) {
       window.clearTimeout(this.pendingMoveHold);
       this.pendingMoveHold = null;
+    }
+    if (this.pendingHoldMouseMove) {
+      document.removeEventListener("mousemove", this.pendingHoldMouseMove);
+      this.pendingHoldMouseMove = null;
     }
   }
 
