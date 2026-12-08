@@ -2394,6 +2394,58 @@ class ChronoboardView extends ItemView {
   }
 
   async render() {
+    this.renderId = (this.renderId || 0) + 1;
+    const renderId = this.renderId;
+    const scrollPositions = await this.renderBoard(renderId);
+    if (scrollPositions) {
+      this.restoreScrollPositions(scrollPositions);
+    }
+  }
+
+  captureScrollPositions() {
+    const positions = new Map();
+    const seen = new Map();
+    this.contentEl.querySelectorAll("*").forEach((element) => {
+      const key = this.getScrollKey(element, seen);
+      if (element.scrollTop || element.scrollLeft) {
+        positions.set(key, { top: element.scrollTop, left: element.scrollLeft });
+      }
+    });
+    return positions;
+  }
+
+  // Elements are matched across renders by class name and their order among elements with that class.
+  getScrollKey(element, seen) {
+    const className = element.getAttribute("class") || "";
+    const index = seen.get(className) || 0;
+    seen.set(className, index + 1);
+    return `${className}#${index}`;
+  }
+
+  restoreScrollPositions(positions) {
+    if (!positions.size) {
+      return;
+    }
+    const seen = new Map();
+    this.contentEl.querySelectorAll("*").forEach((element) => {
+      const position = positions.get(this.getScrollKey(element, seen));
+      if (position) {
+        element.scrollTop = position.top;
+        element.scrollLeft = position.left;
+      }
+    });
+  }
+
+  async renderBoard(renderId) {
+    const poolPaths = this.getSelectedPaths();
+    const boardPaths = this.getBoardPaths();
+    const taskMap = await this.plugin.getTaskMap(boardPaths);
+    // A newer render started while tasks were loading; only the newest one may draw the board.
+    if (renderId !== this.renderId) {
+      return null;
+    }
+
+    const scrollPositions = this.captureScrollPositions();
     this.contentEl.empty();
     this.contentEl.addClass("chronoboard-view");
     this.contentEl.classList.toggle("is-mobile", this.isMobileLayout());
@@ -2404,9 +2456,6 @@ class ChronoboardView extends ItemView {
       highlightColor ? getContrastTextColor(highlightColor) : "var(--text-on-accent)"
     );
 
-    const poolPaths = this.getSelectedPaths();
-    const boardPaths = this.getBoardPaths();
-    const taskMap = await this.plugin.getTaskMap(boardPaths);
     const currentTasks = this.sortTasks(poolPaths.map((path) => taskMap.get(path)).filter(Boolean));
     const visibleTasks = this.sortTasks(boardPaths.map((path) => taskMap.get(path)).filter(Boolean));
     if (!this.selectedTaskPath || !visibleTasks.find((task) => task.path === this.selectedTaskPath)) {
@@ -2416,7 +2465,7 @@ class ChronoboardView extends ItemView {
     this.renderToolbar(currentTasks);
     if (this.isMobileLayout()) {
       this.renderMobileLayout(currentTasks, visibleTasks, poolPaths);
-      return;
+      return scrollPositions;
     }
     const layoutClasses = ["chronoboard-layout"];
     if (this.leftPanelCollapsed) {
@@ -2429,6 +2478,7 @@ class ChronoboardView extends ItemView {
     this.renderTaskRail(layout, currentTasks, poolPaths);
     this.renderCenter(layout, visibleTasks);
     this.renderSummary(layout, visibleTasks);
+    return scrollPositions;
   }
 
   getDynamicHourHeight(panel) {
