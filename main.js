@@ -5420,6 +5420,9 @@ module.exports = class ChronoboardPlugin extends Plugin {
       if (matchingLeaf) {
         return;
       }
+      if (leaf.view?.getViewType?.() !== "markdown") {
+        return;
+      }
       const openPath = leaf.view?.file?.path || leaf.getViewState?.().state?.file;
       if (openPath === file.path) {
         matchingLeaf = leaf;
