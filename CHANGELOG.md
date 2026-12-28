@@ -1,5 +1,29 @@
 # Chronoboard Changelog
 
+## 0.8.8
+
+### Added
+
+- Added Linkbar buttons that create notes from templates.
+- Added Linkbar buttons that copy reusable text to the clipboard.
+- Added note, template, and destination folder selectors to the Linkbar button editor.
+- Added a Linkbar template folder setting with automatic Templater and Obsidian Templates folder detection.
+- Added an option to match each Linkbar button border to its icon color.
+
+### Changed
+
+- Linkbar button fields now use a wider, consistent layout.
+- Selector results now give clear hover, selection, and click feedback.
+- The board now keeps its scroll position when it refreshes.
+- Only the newest requested board refresh is drawn.
+- Held resize handles can now move short time blocks.
+
+### Fixed
+
+- Linkbar note buttons now open the requested note instead of activating the file sidebar.
+- Time-block drag feedback now stays visible during a move.
+- Moving and resizing time blocks now use the correct draft position.
+
 ## 0.8.7
 
 ### Added

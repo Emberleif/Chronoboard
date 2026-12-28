@@ -90,7 +90,9 @@ const DEFAULT_SETTINGS = {
   quickActionBarEnabled: false,
   quickActionBarScrollable: true,
   quickActionCurvedButtons: false,
+  quickActionColoredBorders: false,
   quickActionBarPadding: 3,
+  quickActionTemplateFolder: "",
   quickActions: []
 };
 
@@ -347,6 +349,28 @@ function normalizeVaultFolder(value) {
     return null;
   }
   return parts.join("/");
+}
+
+function getNoteSelectorValue(app, file) {
+  let linkText = file.path.replace(/\.md$/i, "");
+  if (typeof app.metadataCache.fileToLinktext === "function") {
+    try {
+      linkText = app.metadataCache.fileToLinktext(file, "", true) || linkText;
+    } catch (error) {
+      console.error("Chronoboard could not create a short note link.", error);
+    }
+  }
+  return linkText;
+}
+
+function applyTemplateVariables(content, title, formats = {}) {
+  const now = moment();
+  const dateFormat = String(formats.dateFormat || "YYYY-MM-DD").trim() || "YYYY-MM-DD";
+  const timeFormat = String(formats.timeFormat || "HH:mm").trim() || "HH:mm";
+  return String(content || "")
+    .replace(/{{\s*title\s*}}/gi, title)
+    .replace(/{{\s*date(?::([^}]+))?\s*}}/gi, (_match, format) => now.format(String(format || dateFormat).trim()))
+    .replace(/{{\s*time(?::([^}]+))?\s*}}/gi, (_match, format) => now.format(String(format || timeFormat).trim()));
 }
 
 function escapeCsvValue(value) {
@@ -850,32 +874,45 @@ class TimeLogModal extends Modal {
   }
 }
 
-class QuickActionNoteSuggest {
-  constructor(app, inputEl, onSelect) {
-    this.app = app;
+class ChronoboardInputSelector {
+  constructor(inputEl, onSelect, options = {}) {
     this.inputEl = inputEl;
     this.onSelect = onSelect;
+    this.showAllOnEmpty = Boolean(options.showAllOnEmpty);
+    this.getItems = options.getItems || (() => []);
+    this.getItemTitle = options.getItemTitle || ((item) => String(item));
+    this.getItemDetail = options.getItemDetail || (() => "");
+    this.getItemValue = options.getItemValue || this.getItemTitle;
+    this.getSearchText = options.getSearchText || ((item) =>
+      `${this.getItemTitle(item)} ${this.getItemDetail(item)}`
+    );
+    this.filterItem = options.filterItem || (() => true);
+    this.sortItems = options.sortItems || ((a, b) =>
+      String(this.getItemTitle(a)).localeCompare(String(this.getItemTitle(b)))
+    );
+    this.normalizeQuery = options.normalizeQuery || ((value) => value);
     this.suggestions = [];
     this.selectedIndex = 0;
     this.handleInput = () => this.updateSuggestions();
+    this.handleFocus = () => this.updateSuggestions();
     this.handleKeydown = (event) => this.onKeydown(event);
     this.handleBlur = () => window.setTimeout(() => this.close(), 120);
     inputEl.addEventListener("input", this.handleInput);
+    inputEl.addEventListener("focus", this.handleFocus);
     inputEl.addEventListener("keydown", this.handleKeydown);
     inputEl.addEventListener("blur", this.handleBlur);
   }
 
   getSuggestions(inputValue = this.inputEl.value) {
     const value = String(inputValue || "").trim();
-    if (!value) {
+    if (!value && !this.showAllOnEmpty) {
       return [];
     }
-    const query = value.replace(/^\[\[/, "").replace(/\]\]$/, "").trim().toLowerCase();
-    return this.app.vault.getMarkdownFiles()
-      .filter((file) => !query
-        || file.basename.toLowerCase().includes(query)
-        || file.path.toLowerCase().includes(query))
-      .sort((a, b) => a.basename.localeCompare(b.basename))
+    const query = this.normalizeQuery(value).trim().toLowerCase();
+    return this.getItems()
+      .filter((item) => this.filterItem(item))
+      .filter((item) => !query || String(this.getSearchText(item)).toLowerCase().includes(query))
+      .sort((a, b) => this.sortItems(a, b))
       .slice(0, 50);
   }
 
@@ -896,7 +933,7 @@ class QuickActionNoteSuggest {
     const width = Math.min(Math.max(inputRect.width, 420), windowRef.innerWidth - 24);
     const left = Math.min(inputRect.left, windowRef.innerWidth - width - 12);
     this.containerEl = documentRef.body.createDiv({
-      cls: "suggestion-container chronoboard-note-suggest-container"
+      cls: "suggestion-container chronoboard-input-selector"
     });
     this.containerEl.style.zIndex = "100000";
     this.containerEl.style.width = `${width}px`;
@@ -906,16 +943,19 @@ class QuickActionNoteSuggest {
     } else {
       this.containerEl.style.bottom = `${windowRef.innerHeight - inputRect.top + 4}px`;
     }
-    this.suggestions.forEach((file, index) => {
+    this.suggestions.forEach((suggestion, index) => {
       const item = this.containerEl.createDiv({
         cls: `suggestion-item${index === this.selectedIndex ? " is-selected" : ""}`
       });
-      item.createDiv({ cls: "chronoboard-note-suggest-name", text: file.basename });
-      item.createDiv({ cls: "chronoboard-note-suggest-path", text: file.path });
+      item.createDiv({ cls: "chronoboard-input-selector-title", text: this.getItemTitle(suggestion) });
+      const detail = this.getItemDetail(suggestion);
+      if (detail) {
+        item.createDiv({ cls: "chronoboard-input-selector-detail", text: detail });
+      }
       item.addEventListener("mousedown", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.selectSuggestion(file);
+        this.selectSuggestionWithFeedback(suggestion, item);
       });
     });
   }
@@ -935,7 +975,10 @@ class QuickActionNoteSuggest {
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      this.selectSuggestion(this.suggestions[this.selectedIndex]);
+      this.selectSuggestionWithFeedback(
+        this.suggestions[this.selectedIndex],
+        this.containerEl.querySelector(".suggestion-item.is-selected")
+      );
       return;
     }
     if (event.key === "Escape") {
@@ -944,16 +987,20 @@ class QuickActionNoteSuggest {
     }
   }
 
-  selectSuggestion(file) {
-    let linkText = file.path.replace(/\.md$/i, "");
-    if (typeof this.app.metadataCache.fileToLinktext === "function") {
-      try {
-        linkText = this.app.metadataCache.fileToLinktext(file, "", true) || linkText;
-      } catch (error) {
-        console.error("Chronoboard could not create a short note link.", error);
-      }
+  selectSuggestionWithFeedback(item, itemEl) {
+    if (this.selectionPending) {
+      return;
     }
-    const value = linkText;
+    this.selectionPending = true;
+    itemEl?.addClass("is-clicked");
+    window.setTimeout(() => {
+      this.selectSuggestion(item);
+      this.selectionPending = false;
+    }, 90);
+  }
+
+  selectSuggestion(item) {
+    const value = String(this.getItemValue(item) ?? "");
     this.inputEl.value = value;
     this.onSelect(value);
     this.close();
@@ -968,6 +1015,7 @@ class QuickActionNoteSuggest {
   destroy() {
     this.close();
     this.inputEl.removeEventListener("input", this.handleInput);
+    this.inputEl.removeEventListener("focus", this.handleFocus);
     this.inputEl.removeEventListener("keydown", this.handleKeydown);
     this.inputEl.removeEventListener("blur", this.handleBlur);
   }
@@ -993,7 +1041,7 @@ class QuickActionIconPickerModal extends Modal {
     const previewRow = this.contentEl.createDiv({ cls: "chronoboard-icon-picker-preview-row" });
     this.previewEl = previewRow.createDiv({ cls: "chronoboard-icon-picker-preview" });
     const automaticButton = previewRow.createEl("button", {
-      text: this.action.actionType === "url" ? "Use link icon" : "Use note icon"
+      text: this.action.actionType === "note" ? "Use note icon" : "Use default icon"
     });
     automaticButton.addEventListener("click", () => {
       this.selectedIcon = "";
@@ -1002,9 +1050,9 @@ class QuickActionIconPickerModal extends Modal {
     });
     previewRow.createDiv({
       cls: "chronoboard-icon-picker-automatic-help",
-      text: this.action.actionType === "url"
-        ? "Uses the standard external-link icon."
-        : "Uses the target note's Iconic icon and color when available. Otherwise, it uses the file icon."
+      text: this.action.actionType === "note"
+        ? "Uses the target note's Iconic icon and color when available. Otherwise, it uses the file icon."
+        : "Uses the standard icon for this action."
     });
 
     const search = this.contentEl.createEl("input", { cls: "chronoboard-icon-picker-search" });
@@ -1070,7 +1118,7 @@ class QuickActionIconPickerModal extends Modal {
         icon: "",
         iconColor: this.selectedColor
       });
-    setIcon(icon, visual.icon || (this.action.actionType === "url" ? "external-link" : "file"));
+    setIcon(icon, visual.icon || this.plugin.getQuickActionFallbackIcon(this.action));
     const color = visual.color;
     if (color) {
       icon.style.color = color;
@@ -1117,7 +1165,7 @@ class QuickActionManagerModal extends Modal {
     super(app);
     this.plugin = plugin;
     this.actions = JSON.parse(JSON.stringify(plugin.settings.quickActions || []));
-    this.noteSuggests = [];
+    this.selectors = [];
     this.focusActionId = null;
     if (Number.isInteger(options.addAtIndex)) {
       const action = this.createAction();
@@ -1135,7 +1183,8 @@ class QuickActionManagerModal extends Modal {
       icon: "",
       iconColor: "",
       actionType: "note",
-      target: ""
+      target: "",
+      directory: ""
     };
   }
 
@@ -1152,7 +1201,7 @@ class QuickActionManagerModal extends Modal {
     this.contentEl.empty();
     this.contentEl.createDiv({
       cls: "chronoboard-quick-action-intro",
-      text: "Add note or web link buttons to the Linkbar. Icon buttons use the target note's Iconic icon when the custom icon field is empty."
+      text: "Add buttons that open notes or links, create notes from templates, or copy text."
     });
 
     const topActions = this.contentEl.createDiv({ cls: "chronoboard-quick-action-top" });
@@ -1174,16 +1223,26 @@ class QuickActionManagerModal extends Modal {
         new Notice("Each Linkbar button needs a label and a target.");
         return;
       }
+      const invalidFolder = this.actions.find((action) =>
+        action.actionType === "template" && normalizeVaultFolder(action.directory) === null
+      );
+      if (invalidFolder) {
+        new Notice("The new note folder must be a valid vault folder.");
+        return;
+      }
       this.plugin.settings.quickActions = this.actions.map((action) => ({
         id: action.id || `quick-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         displayType: ["icon", "both"].includes(action.displayType) ? action.displayType : "text",
         label: String(action.label || "").trim(),
         icon: String(action.icon || "").trim(),
         iconColor: String(action.iconColor || "").trim(),
-        actionType: action.actionType === "url" ? "url" : "note",
-        target: action.actionType === "url"
-          ? String(action.target || "").trim()
-          : this.plugin.normalizeQuickActionNoteTarget(action.target)
+        actionType: ["note", "url", "template", "copy"].includes(action.actionType) ? action.actionType : "note",
+        target: ["note", "template"].includes(action.actionType)
+          ? this.plugin.normalizeQuickActionNoteTarget(action.target)
+          : action.actionType === "copy"
+            ? String(action.target || "")
+            : String(action.target || "").trim(),
+        directory: action.actionType === "template" ? normalizeVaultFolder(action.directory) || "" : ""
       }));
       await this.plugin.saveSettings();
       await this.plugin.refreshAllViews();
@@ -1192,8 +1251,8 @@ class QuickActionManagerModal extends Modal {
   }
 
   renderActions() {
-    this.noteSuggests.forEach((suggest) => suggest.destroy());
-    this.noteSuggests = [];
+    this.selectors.forEach((selector) => selector.destroy());
+    this.selectors = [];
     this.listEl.empty();
     if (!this.actions.length) {
       this.listEl.createDiv({
@@ -1230,18 +1289,20 @@ class QuickActionManagerModal extends Modal {
       });
 
       const fields = card.createDiv({ cls: "chronoboard-quick-action-fields" });
+      fields.addClass(`is-${action.actionType || "note"}`);
       this.addSelectField(fields, "Display", action.displayType || "text", [
-        ["text", "Text"],
+        ["text", "Label"],
         ["icon", "Icon"],
-        ["both", "Text & icon"]
+        ["both", "Label & icon"]
       ], (value) => {
         action.displayType = value;
         this.renderActions();
-      });
+      }, "is-display-field");
+      this.addIconField(fields, action, () => this.renderActions());
       const labelInput = this.addTextField(fields, "Label", action.label || "", "Project notes", (value) => {
         action.label = value;
         header.querySelector(".chronoboard-quick-action-editor-title").setText(value || `Button ${index + 1}`);
-      });
+      }, "is-label-field");
       if (action.id === this.focusActionId) {
         window.setTimeout(() => {
           labelInput.focus();
@@ -1251,33 +1312,74 @@ class QuickActionManagerModal extends Modal {
       }
       this.addSelectField(fields, "Action", action.actionType || "note", [
         ["note", "Open note"],
-        ["url", "Open URL"]
+        ["url", "Open URL"],
+        ["template", "Create from template"],
+        ["copy", "Copy text"]
       ], (value) => {
         action.actionType = value;
         this.renderActions();
-      });
-      const targetInput = this.addTextField(
-        fields,
-        action.actionType === "url" ? "URL" : "Note",
-        action.actionType === "url"
-          ? action.target || ""
-          : this.plugin.cleanQuickActionNoteTarget(action.target),
-        action.actionType === "url" ? "https://example.com" : "Find a note",
-        (value) => { action.target = value; }
-      );
-      if (action.actionType === "note") {
-        this.noteSuggests.push(new QuickActionNoteSuggest(this.app, targetInput, (value) => {
+      }, "is-action-field");
+      const isNoteTarget = action.actionType === "note" || action.actionType === "template";
+      const targetInput = action.actionType === "copy"
+        ? this.addTextAreaField(fields, "Text", action.target || "", "Text to copy", (value) => {
           action.target = value;
+        }, "is-target-field")
+        : this.addTextField(
+          fields,
+          action.actionType === "url" ? "URL" : action.actionType === "template" ? "Template" : "Note",
+          action.actionType === "url"
+            ? action.target || ""
+            : this.plugin.cleanQuickActionNoteTarget(action.target),
+          action.actionType === "url" ? "https://example.com" : action.actionType === "template" ? "Find a template" : "Find a note",
+          (value) => { action.target = value; },
+          "is-target-field"
+        );
+      if (isNoteTarget) {
+        const templateFolder = action.actionType === "template"
+          ? this.plugin.getQuickActionTemplateFolder()
+          : "";
+        this.selectors.push(new ChronoboardInputSelector(targetInput, (value) => {
+          action.target = value;
+        }, {
+          showAllOnEmpty: action.actionType === "template",
+          getItems: () => this.app.vault.getMarkdownFiles(),
+          getItemTitle: (file) => file.basename,
+          getItemDetail: (file) => file.path,
+          getItemValue: (file) => getNoteSelectorValue(this.app, file),
+          filterItem: (file) => !templateFolder || file.path.startsWith(`${templateFolder}/`),
+          normalizeQuery: (value) => value.replace(/^\[\[/, "").replace(/\]\]$/, "")
         }));
       }
-      if (action.displayType === "icon" || action.displayType === "both") {
-        this.addIconField(fields, action, () => this.renderActions());
+      if (action.actionType === "template") {
+        const directoryInput = this.addTextField(fields, "New note folder", action.directory || "", "Select a vault folder", (value) => {
+          action.directory = value;
+        }, "is-folder-field");
+        this.selectors.push(new ChronoboardInputSelector(directoryInput, (value) => {
+          action.directory = value;
+        }, {
+          showAllOnEmpty: true,
+          getItems: () => [
+            { name: "Vault root", path: "" },
+            ...this.app.vault.getAllLoadedFiles().filter((file) => file instanceof TFolder && file.path)
+          ],
+          getItemTitle: (folder) => folder.name,
+          getItemDetail: (folder) => folder.path || "Create the note in the vault root.",
+          getItemValue: (folder) => folder.path,
+          sortItems: (a, b) => {
+            if (!a.path || !b.path) {
+              return a.path ? 1 : b.path ? -1 : 0;
+            }
+            return a.name.localeCompare(b.name);
+          }
+        }));
       }
     });
   }
 
-  addTextField(container, label, value, placeholder, onInput) {
-    const field = container.createEl("label", { cls: "chronoboard-quick-action-field" });
+  addTextField(container, label, value, placeholder, onInput, fieldClass = "") {
+    const field = container.createEl("label", {
+      cls: `chronoboard-quick-action-field${fieldClass ? ` ${fieldClass}` : ""}`
+    });
     field.createSpan({ text: label });
     const input = field.createEl("input");
     input.type = "text";
@@ -1287,8 +1389,23 @@ class QuickActionManagerModal extends Modal {
     return input;
   }
 
-  addSelectField(container, label, value, options, onChange) {
-    const field = container.createEl("label", { cls: "chronoboard-quick-action-field" });
+  addTextAreaField(container, label, value, placeholder, onInput, fieldClass = "") {
+    const field = container.createEl("label", {
+      cls: `chronoboard-quick-action-field${fieldClass ? ` ${fieldClass}` : ""}`
+    });
+    field.createSpan({ text: label });
+    const input = field.createEl("textarea");
+    input.rows = 2;
+    input.value = value;
+    input.placeholder = placeholder;
+    input.addEventListener("input", () => onInput(input.value));
+    return input;
+  }
+
+  addSelectField(container, label, value, options, onChange, fieldClass = "") {
+    const field = container.createEl("label", {
+      cls: `chronoboard-quick-action-field${fieldClass ? ` ${fieldClass}` : ""}`
+    });
     field.createSpan({ text: label });
     const select = field.createEl("select");
     options.forEach(([optionValue, optionLabel]) => {
@@ -1300,21 +1417,19 @@ class QuickActionManagerModal extends Modal {
   }
 
   addIconField(container, action, onChange) {
-    const field = container.createEl("label", { cls: "chronoboard-quick-action-field" });
+    const field = container.createEl("label", { cls: "chronoboard-quick-action-field is-icon-field" });
     field.createSpan({ text: "Icon" });
     const button = field.createEl("button", { cls: "chronoboard-quick-action-icon-select" });
+    button.type = "button";
+    button.setAttr("aria-label", "Choose icon");
+    button.setAttr("title", "Choose icon");
     const preview = button.createSpan({ cls: "chronoboard-quick-action-icon-select-preview" });
     const visual = this.plugin.getQuickActionVisual(action);
-    setIcon(preview, visual.icon || (action.actionType === "url" ? "external-link" : "file"));
+    setIcon(preview, visual.icon || this.plugin.getQuickActionFallbackIcon(action));
     const color = visual.color;
     if (color) {
       preview.style.color = color;
     }
-    button.createSpan({
-      text: action.icon
-        ? action.icon.replace(/^lucide-/, "")
-        : action.actionType === "url" ? "Link icon" : "Note icon"
-    });
     button.addEventListener("click", (event) => {
       event.preventDefault();
       new QuickActionIconPickerModal(this.app, this.plugin, action, (icon, iconColor) => {
@@ -1336,7 +1451,7 @@ class QuickActionManagerModal extends Modal {
   }
 
   onClose() {
-    this.noteSuggests.forEach((suggest) => suggest.destroy());
+    this.selectors.forEach((selector) => selector.destroy());
     this.contentEl.empty();
   }
 }
@@ -2047,6 +2162,19 @@ class ChronoboardSettingTab extends PluginSettingTab {
       );
 
     new Setting(toolbarSection)
+      .setName("Match button borders to icon colors")
+      .setDesc("Use each Linkbar icon color for the border of that button.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(Boolean(this.plugin.settings.quickActionColoredBorders))
+          .onChange(async (value) => {
+            this.plugin.settings.quickActionColoredBorders = value;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshAllViews();
+          })
+      );
+
+    new Setting(toolbarSection)
       .setName("Linkbar padding")
       .setDesc("Set the space around and between Linkbar buttons.")
       .addSlider((slider) =>
@@ -2058,6 +2186,22 @@ class ChronoboardSettingTab extends PluginSettingTab {
             this.plugin.settings.quickActionBarPadding = value;
             await this.plugin.saveSettings();
             await this.plugin.refreshAllViews();
+          })
+      );
+
+    const automaticTemplateFolder = this.plugin.getAutomaticQuickActionTemplateFolder();
+    new Setting(toolbarSection)
+      .setName("Linkbar template folder")
+      .setDesc(automaticTemplateFolder
+        ? `Leave this blank to use the configured template folder: ${automaticTemplateFolder}`
+        : "Set the folder that contains Linkbar templates. Leave this blank to search all notes.")
+      .addText((text) =>
+        text
+          .setPlaceholder(automaticTemplateFolder || "Templates")
+          .setValue(this.plugin.settings.quickActionTemplateFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.quickActionTemplateFolder = String(value || "").trim();
+            await this.plugin.saveSettings();
           })
       );
 
@@ -2742,11 +2886,15 @@ class ChronoboardView extends ItemView {
       const button = track.createEl("button", {
         cls: `chronoboard-quick-action-button is-${displayType}`
       });
+      if (this.plugin.settings.quickActionColoredBorders && visual.color) {
+        button.addClass("has-icon-color-border");
+        button.style.setProperty("--chronoboard-linkbar-border-color", visual.color);
+      }
       button.dataset.quickActionId = action.id;
       button.setAttr("aria-label", label);
       if (displayType === "icon" || displayType === "both") {
         const icon = button.createSpan({ cls: "chronoboard-quick-action-icon" });
-        const fallbackIcon = action.actionType === "url" ? "external-link" : "file";
+        const fallbackIcon = this.plugin.getQuickActionFallbackIcon(action);
         try {
           setIcon(icon, visual.icon || fallbackIcon);
         } catch (error) {
@@ -2795,7 +2943,7 @@ class ChronoboardView extends ItemView {
     if (action) {
       menu.addItem((item) =>
         item
-          .setTitle("Copy Link")
+          .setTitle(action.actionType === "copy" ? "Copy Text" : "Copy Link")
           .setIcon("copy")
           .onClick(() => this.plugin.copyQuickActionLink(action))
       );
@@ -4925,6 +5073,7 @@ class ChronoboardView extends ItemView {
 module.exports = class ChronoboardPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
+    this.obsidianTemplateSettings = await this.loadObsidianTemplateSettings();
     this.undoStack = [];
     this.settingsSaveQueue = Promise.resolve();
     this.frontmatterSaveQueues = new Map();
@@ -5055,12 +5204,49 @@ module.exports = class ChronoboardPlugin extends Plugin {
     this.settings.heatmapLowColor = normalizeHexColor(this.settings.heatmapLowColor) || DEFAULT_SETTINGS.heatmapLowColor;
     this.settings.heatmapHighColor = normalizeHexColor(this.settings.heatmapHighColor) || DEFAULT_SETTINGS.heatmapHighColor;
     this.settings.quickActions = Array.isArray(this.settings.quickActions) ? this.settings.quickActions : [];
+    const templateFolder = normalizeVaultFolder(this.settings.quickActionTemplateFolder);
+    this.settings.quickActionTemplateFolder = templateFolder === null ? "" : templateFolder;
     const linkbarPadding = Number(this.settings.quickActionBarPadding);
     this.settings.quickActionBarPadding = clampNumber(
       Number.isFinite(linkbarPadding) ? linkbarPadding : DEFAULT_SETTINGS.quickActionBarPadding,
       0,
       5
     );
+  }
+
+  async loadObsidianTemplateSettings() {
+    try {
+      const configDir = String(this.app.vault.configDir || ".obsidian").replace(/\/$/, "");
+      const rawSettings = await this.app.vault.adapter.read(`${configDir}/templates.json`);
+      const settings = JSON.parse(rawSettings);
+      return {
+        folder: normalizeVaultFolder(settings.folder) || "",
+        dateFormat: String(settings.dateFormat || "YYYY-MM-DD").trim() || "YYYY-MM-DD",
+        timeFormat: String(settings.timeFormat || "HH:mm").trim() || "HH:mm"
+      };
+    } catch (error) {
+      console.debug("Chronoboard did not find Obsidian Templates settings.", error);
+      return { folder: "", dateFormat: "YYYY-MM-DD", timeFormat: "HH:mm" };
+    }
+  }
+
+  getQuickActionTemplateFolder() {
+    const override = normalizeVaultFolder(this.settings.quickActionTemplateFolder);
+    return override === null ? "" : override || this.getAutomaticQuickActionTemplateFolder();
+  }
+
+  getTemplaterPlugin() {
+    return this.app.plugins?.getPlugin?.("templater-obsidian")
+      || this.app.plugins?.plugins?.["templater-obsidian"]
+      || null;
+  }
+
+  getAutomaticQuickActionTemplateFolder() {
+    const templaterFolder = normalizeVaultFolder(this.getTemplaterPlugin()?.settings?.templates_folder);
+    if (templaterFolder) {
+      return templaterFolder;
+    }
+    return this.obsidianTemplateSettings?.folder || "";
   }
 
   async saveSettings(options = {}) {
@@ -5308,6 +5494,9 @@ module.exports = class ChronoboardPlugin extends Plugin {
   }
 
   getQuickActionCopyText(action) {
+    if (action.actionType === "copy") {
+      return String(action.target || "");
+    }
     if (action.actionType === "url") {
       return String(action.target || "").trim();
     }
@@ -5324,15 +5513,19 @@ module.exports = class ChronoboardPlugin extends Plugin {
   async copyQuickActionLink(action) {
     const value = this.getQuickActionCopyText(action);
     if (!value) {
-      new Notice("This Linkbar button does not have a link to copy.");
+      new Notice(action.actionType === "copy"
+        ? "This Linkbar button does not have text to copy."
+        : "This Linkbar button does not have a link to copy.");
       return;
     }
     try {
       await navigator.clipboard.writeText(value);
-      new Notice("Link copied.");
+      new Notice(action.actionType === "copy" ? "Text copied." : "Link copied.");
     } catch (error) {
       console.error("Chronoboard could not copy the Linkbar address.", error);
-      new Notice("Chronoboard could not copy the link.");
+      new Notice(action.actionType === "copy"
+        ? "Chronoboard could not copy the text."
+        : "Chronoboard could not copy the link.");
     }
   }
 
@@ -5396,7 +5589,7 @@ module.exports = class ChronoboardPlugin extends Plugin {
       return { icon: action.icon, color: getIconicCssColor(action.iconColor) };
     }
     if (action.actionType !== "note") {
-      return { icon: "external-link", color: getIconicCssColor(action.iconColor) };
+      return { icon: this.getQuickActionFallbackIcon(action), color: getIconicCssColor(action.iconColor) };
     }
     const file = this.getQuickActionNoteFile(action.target);
     const iconic = this.app.plugins?.plugins?.iconic;
@@ -5412,6 +5605,19 @@ module.exports = class ChronoboardPlugin extends Plugin {
       }
     }
     return { icon: "file", color: getIconicCssColor(action.iconColor) };
+  }
+
+  getQuickActionFallbackIcon(action) {
+    if (action.actionType === "url") {
+      return "external-link";
+    }
+    if (action.actionType === "template") {
+      return "file-plus-2";
+    }
+    if (action.actionType === "copy") {
+      return "copy";
+    }
+    return "file";
   }
 
   getOpenLeafForFile(file) {
@@ -5432,6 +5638,32 @@ module.exports = class ChronoboardPlugin extends Plugin {
   }
 
   async runQuickAction(action) {
+    if (action.actionType === "copy") {
+      const text = String(action.target || "");
+      if (!text) {
+        new Notice("This Linkbar button does not have text to copy.");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        new Notice("Text copied.");
+      } catch (error) {
+        console.error("Chronoboard could not copy the Linkbar text.", error);
+        new Notice("Chronoboard could not copy the text.");
+      }
+      return;
+    }
+
+    if (action.actionType === "template") {
+      const template = this.getQuickActionNoteFile(action.target);
+      if (!(template instanceof TFile)) {
+        new Notice(`Chronoboard could not find ${action.target}.`);
+        return;
+      }
+      await this.createNoteFromQuickActionTemplate(action);
+      return;
+    }
+
     if (action.actionType === "url") {
       const target = String(action.target || "").trim();
       if (!/^https?:\/\//i.test(target)) {
@@ -5462,6 +5694,42 @@ module.exports = class ChronoboardPlugin extends Plugin {
     }
     const leaf = this.app.workspace.getLeaf("tab");
     await leaf.openFile(file);
+  }
+
+  async createNoteFromQuickActionTemplate(action) {
+    const folder = normalizeVaultFolder(action.directory);
+    if (folder === null) {
+      new Notice("Enter a valid new note folder.");
+      return null;
+    }
+    const template = this.getQuickActionNoteFile(action.target);
+    if (!(template instanceof TFile)) {
+      new Notice(`Chronoboard could not find ${action.target}.`);
+      return null;
+    }
+    try {
+      await this.ensureVaultFolder(folder || "");
+      const basePath = folder ? `${folder}/Untitled` : "Untitled";
+      const filePath = this.app.vault.getAvailablePath(basePath, "md");
+      const templateContent = await this.app.vault.cachedRead(template);
+      const hasTemplater = Boolean(this.getTemplaterPlugin()?.templater);
+      const noteName = filePath.split("/").pop().replace(/\.md$/i, "");
+      const content = hasTemplater
+        ? templateContent
+        : applyTemplateVariables(templateContent, noteName, this.obsidianTemplateSettings);
+      const file = await this.app.vault.create(filePath, content);
+      const leaf = this.app.workspace.getLeaf("tab");
+      await leaf.openFile(file, { state: { mode: "source" } });
+      leaf.setEphemeralState?.({ rename: "all" });
+      if (hasTemplater) {
+        new Notice("Rename the note, then run Templater: Replace templates in the active file.");
+      }
+      return file;
+    } catch (error) {
+      console.error("Chronoboard could not create a note from the template.", error);
+      new Notice("Chronoboard could not create the note.");
+      return null;
+    }
   }
 
   buildGuideContent() {
@@ -5539,9 +5807,12 @@ module.exports = class ChronoboardPlugin extends Plugin {
       "- `Metadata property`: changes which frontmatter property Chronoboard uses to filter available tasks.",
       "- `Excluded values`: values that hide tasks from the add-task pool. By default this includes `finished`.",
       "- `Always include tasks`: allows generic or static tasks, such as meetings, to stay available even without the main status property.",
-      "- `Show Linkbar`: shows the configurable note and web link bar.",
+      "- `Show Linkbar`: shows the configurable Linkbar.",
+      "- Linkbar buttons can open notes and web links, create notes from templates, or copy text.",
+      "- `Linkbar template folder`: sets a template folder. Leave it blank to use the Templater folder or the Obsidian Templates folder.",
       "- `Scrollable Linkbar`: keeps Linkbar buttons at their natural width and enables horizontal scrolling.",
       "- `Curved inner button corners`: rounds each Linkbar button instead of using square corners between buttons.",
+      "- `Match button borders to icon colors`: gives each Linkbar button a border that matches its icon color.",
       "- `Linkbar padding`: changes the space around and between Linkbar buttons.",
       "- `Hide weekends in week and month views`: hides Saturday and Sunday from those timeline views.",
       "- `Visible start hour` and `Visible end hour`: control the working-day window shown in day and week views.",
